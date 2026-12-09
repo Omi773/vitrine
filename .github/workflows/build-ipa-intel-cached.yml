@@ -1,0 +1,139 @@
+name: Build IPA (Intel, cached tools)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ipa_url:
+        description: "Direct link to a decrypted Spotify IPA"
+        required: true
+        type: string
+      pixie:
+        description: "Build in Pixie, the download manager"
+        default: false
+        type: boolean
+      upload_method:
+        description: "Where to put the result"
+        default: artifacts
+        type: choice
+        options: [artifacts, filebin, both]
+
+permissions:
+  contents: read
+
+env:
+  THEOS: ${{ github.workspace }}/theos
+  HOMEBREW_NO_AUTO_UPDATE: "1"
+  HOMEBREW_NO_INSTALL_CLEANUP: "1"
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: levibostian/action-hide-sensitive-inputs@v1
+
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - uses: actions/checkout@v5
+        with:
+          repository: theos/theos
+          path: theos
+          submodules: recursive
+
+      # Persist installed formulae as well as downloads. Subsequent runs can reuse
+      # the compiled Intel tools instead of rebuilding them from source.
+      - name: Restore Intel toolchain cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /usr/local/Cellar
+            /usr/local/opt
+            /usr/local/var/homebrew/linked
+            ~/Library/Caches/Homebrew
+            ~/.cache/uv
+          key: vitrine-intel-tools-macos15-v2
+          restore-keys: |
+            vitrine-intel-tools-macos15-
+
+      - name: Install only missing tools
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          missing=()
+          command -v gmake >/dev/null 2>&1 || missing+=(make)
+          command -v dpkg-deb >/dev/null 2>&1 || missing+=(dpkg)
+          command -v ldid >/dev/null 2>&1 || missing+=(ldid)
+
+          if (( ${#missing[@]} )); then
+            echo "Installing missing Homebrew formulae: ${missing[*]}"
+            # Avoid the Intel runner's pre-existing OpenSSL 1.1 link conflict.
+            brew unlink openssl@1.1 || true
+            brew install "${missing[@]}"
+          else
+            echo "GNU make, dpkg-deb and ldid are already available."
+          fi
+
+          command -v gmake
+          command -v dpkg-deb
+          command -v ldid
+          gmake --version | head -1
+          dpkg-deb --version | head -1
+
+      - name: Install cyan with uv
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v uv >/dev/null 2>&1; then
+            curl -LsSf https://astral.sh/uv/install.sh | sh
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.local/bin:$PATH"
+          fi
+          uv tool install --upgrade "cyan @ git+https://github.com/asdfzxcvbn/pyzule-rw"
+          cyan --help >/dev/null
+
+      - name: Download IPA
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ipa
+          curl --fail --location --retry 3 --retry-delay 2 "${{ inputs.ipa_url }}" -o ipa/spotify.ipa
+          file ipa/spotify.ipa
+          unzip -tq ipa/spotify.ipa >/dev/null
+
+      - name: Build Vitrine
+        shell: bash
+        run: |
+          set -euo pipefail
+          make release PIXIE=${{ inputs.pixie && '1' || '0' }}
+
+      - uses: actions/upload-artifact@v5
+        if: inputs.upload_method != 'filebin'
+        with:
+          name: vitrine-intel.ipa
+          path: out/*.ipa
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload to filebin.net
+        if: inputs.upload_method != 'artifacts'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="vitrine-${{ github.run_id }}"
+          shopt -s nullglob
+          files=(out/*.ipa)
+          (( ${#files[@]} > 0 )) || { echo "::error::No IPA found"; exit 1; }
+          echo "### filebin.net download" >> "$GITHUB_STEP_SUMMARY"
+          for f in "${files[@]}"; do
+            curl --fail --silent --show-error --retry 3 -X POST \
+              -H "Content-Type: application/octet-stream" \
+              --data-binary "@$f" \
+              "https://filebin.net/$BIN/$(basename "$f")" >/dev/null
+            echo "- https://filebin.net/$BIN/$(basename "$f")" >> "$GITHUB_STEP_SUMMARY"
+          done
+          echo "- _Download promptly; filebin removes inactive bins._" >> "$GITHUB_STEP_SUMMARY"
