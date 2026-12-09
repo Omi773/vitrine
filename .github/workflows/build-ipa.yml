@@ -40,7 +40,14 @@ jobs:
 
       - name: Install tools
         run: |
+          # The Intel GitHub runner may have openssl@1.1 linked already.
+          # Homebrew's OpenSSL 3 dependency (pulled by ldid) conflicts with
+          # that existing /usr/local/bin/openssl symlink unless it is unlinked.
+          brew unlink openssl@1.1 || true
           brew install make dpkg ldid
+          command -v make
+          command -v dpkg-deb
+          command -v ldid
           python3 -m pip install --break-system-packages git+https://github.com/asdfzxcvbn/pyzule-rw.git
 
       - name: Download IPA
