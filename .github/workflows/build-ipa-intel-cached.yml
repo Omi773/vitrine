@@ -59,26 +59,32 @@ jobs:
           restore-keys: |
             vitrine-intel-tools-macos15-
 
-      - name: Install only missing tools
+      - name: Ensure Intel build tools are available
         shell: bash
         run: |
           set -euo pipefail
 
-          missing=()
-          command -v gmake >/dev/null 2>&1 || missing+=(make)
-          command -v dpkg-deb >/dev/null 2>&1 || missing+=(dpkg)
-          command -v ldid >/dev/null 2>&1 || missing+=(ldid)
+          # Only install formulae that are genuinely absent. A restored Cellar
+          # can contain a formula without its executable being linked/on PATH.
+          for formula in make dpkg ldid; do
+            if ! brew list --versions "$formula" >/dev/null 2>&1; then
+              echo "Installing $formula"
+              brew unlink openssl@1.1 || true
+              brew install "$formula"
+            else
+              echo "$formula is already installed: $(brew list --versions "$formula")"
+            fi
+          done
 
-          if (( ${#missing[@]} )); then
-            echo "Installing missing Homebrew formulae: ${missing[*]}"
-            # Avoid the Intel runner's pre-existing OpenSSL 1.1 link conflict.
-            # Intel runners may already have openssl@1.1 linked at /usr/local/bin/openssl.
-            # Unlink it before installing ldid (which pulls OpenSSL 3).
-            brew unlink openssl@1.1 || true
-            brew install "${missing[@]}"
-          else
-            echo "GNU make, dpkg-deb and ldid are already available."
-          fi
+          # GNU make is keg-only on macOS/Homebrew; add its bin directory
+          # explicitly. Add the other formula bins too for restored caches.
+          for formula in make dpkg ldid; do
+            formula_bin="$(brew --prefix "$formula")/bin"
+            if [[ -d "$formula_bin" ]]; then
+              echo "$formula_bin" >> "$GITHUB_PATH"
+              export PATH="$formula_bin:$PATH"
+            fi
+          done
 
           command -v gmake
           command -v dpkg-deb
