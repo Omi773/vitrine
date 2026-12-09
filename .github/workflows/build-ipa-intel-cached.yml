@@ -72,6 +72,8 @@ jobs:
           if (( ${#missing[@]} )); then
             echo "Installing missing Homebrew formulae: ${missing[*]}"
             # Avoid the Intel runner's pre-existing OpenSSL 1.1 link conflict.
+            # Intel runners may already have openssl@1.1 linked at /usr/local/bin/openssl.
+            # Unlink it before installing ldid (which pulls OpenSSL 3).
             brew unlink openssl@1.1 || true
             brew install "${missing[@]}"
           else
